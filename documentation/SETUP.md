@@ -11,11 +11,12 @@ The project is a Django customer portal for **CoolBreeze AC**, with an AI custom
 | Django project setup | Project configuration, MySQL integration, authentication, and URL routing are implemented. |
 | Building data models | Product, order, and refund request models, migrations, admin pages, and demo fixtures are implemented. |
 | Customer-facing UI | Login, order list, and order detail templates are implemented. |
-| Building the chat interface | **Current stage.** The browser interface displays customer messages; backend messaging and AI responses remain to be implemented. |
+| Building the chat interface | The browser interface displays customer messages; backend messaging and AI responses remain to be implemented. |
+| Support application and agent tools | **Current stage.** Conversation, message, and agent log models, admin registration, an initial migration, and three Python tools are implemented. Connecting them to the chat and an AI agent remains to be done. |
 
 ## 1. Django Project Setup
 
-The Django project is named `dj_ai_employee_main`. The `orders` application contains the business models, customer views, and order routes.
+The Django project is named `dj_ai_employee_main`. The `orders` application contains the business models, customer views, and order routes. The `support` application contains the conversation models and agent tools and is registered in `INSTALLED_APPS`.
 
 The setup includes:
 
@@ -23,7 +24,7 @@ The setup includes:
 - A shared `templates/` directory for HTML pages.
 - A MySQL database named `ai_employee_db`, configured in `dj_ai_employee_main/settings.py`.
 - PyMySQL as the database driver, registered through `pymysql.install_as_MySQLdb()` in `dj_ai_employee_main/__init__.py`.
-- `python-decouple` to read `SECRET_KEY` and `DEBUG` from environment variables or the root `.env` file.
+- `python-decouple` to read `SECRET_KEY`, `DEBUG`, and the `DB_*` connection settings from environment variables or the root `.env` file.
 - Login redirects to `/orders/`, logout redirects to `/login/`, and protected views use `/login/` as the login URL.
 - WSGI and ASGI entry points generated with the project.
 
@@ -48,11 +49,22 @@ dj_ai_employees/
 │   ├── migrations/
 │   └── fixtures/
 │       └── demo_data.json
+├── support/
+│   ├── apps.py              # Support application configuration
+│   ├── models.py            # Conversation, Message, and AgentLog
+│   ├── admin.py             # Registration of the three support models
+│   ├── tools.py             # Order, refund history, and delivery lookup tools
+│   ├── tracking_data.py     # Static demo delivery data
+│   ├── views.py             # Placeholder; no chat endpoint yet
+│   ├── tests.py             # Placeholder; no application tests yet
+│   └── migrations/
+│       └── 0001_initial.py
 ├── templates/
 │   ├── login.html
 │   ├── orders_list.html
 │   └── order_detail.html    # Order details and chat interface
 ├── .env                     # Local configuration; values omitted here
+├── requirements.txt         # Pinned Python dependencies
 └── manage.py
 ```
 
@@ -103,7 +115,7 @@ The order list uses `@login_required` and filters records by `request.user`. The
 
 No route is currently defined for `/`. Start at `/login/` or `/orders/`.
 
-## 4. Building the Chat Interface — Current Stage
+## 4. Building the Chat Interface
 
 The chat markup, styling, and JavaScript are currently contained in `templates/order_detail.html`.
 
@@ -121,7 +133,45 @@ The chat markup, styling, and JavaScript are currently contained in `templates/o
 
 Messages currently remain in the page's DOM and disappear on reload. Sending a message does not make a network request. The welcome message is static, and the green status indicator is decorative.
 
-The next work is to add an authenticated chat endpoint, connect the browser to that endpoint, and integrate the support agent with the current customer's order context. AI responses, conversation storage, loading/error states, and chat-driven refund or delivery actions are not implemented yet.
+The next work is to add an authenticated chat endpoint, connect the browser to that endpoint, and integrate the support agent with the current customer's order context. The storage models now exist in `support`, but the chat does not yet save or retrieve conversations. AI responses, loading/error states, and chat-driven refund or delivery actions are not implemented yet.
+
+## 5. Support Application and Agent Tools — Current Stage
+
+### Conversation storage and agent logs
+
+The `support` application defines three models in `support/models.py`:
+
+| Model | Fields and purpose |
+| --- | --- |
+| `Conversation` | Links a customer (`user`) and an `order`, with an automatically recorded `created_at` timestamp. |
+| `Message` | Belongs to a conversation and stores a `role` (`user` or `agent`), text `content`, and an automatic creation timestamp. |
+| `AgentLog` | Belongs to a conversation and stores an `event_type`, text `message`, and an automatic creation timestamp. |
+
+Agent log event types are `support`, `tool_call`, `tool_result`, `manager`, `risk`, and `final`. These choices describe events that can be stored; the corresponding agents and automatic logging are not implemented yet.
+
+Related records can be accessed through `user.conversations`, `order.conversations`, `conversation.messages`, and `conversation.agentlogs`. Deleting a user or an order deletes its related conversations; deleting a conversation also deletes its messages and logs. There is no uniqueness constraint limiting a customer/order pair to one conversation.
+
+All three models are registered in `support/admin.py`. The `support/0001_initial` migration creates their tables and depends on `orders/0003_rename_product_order_product` and the configured user model. Apply it with the project's usual `python manage.py migrate` command; the presence of the migration file does not establish whether it has been applied locally.
+
+### Available Python tools
+
+The functions in `support/tools.py` are ordinary Python functions. They are not yet exposed through an HTTP endpoint or registered with an AI framework.
+
+| Function | Current behavior and return value |
+| --- | --- |
+| `get_order_details(order_id)` | Looks up an order by ID. Returns `order_id`, `product_name`, `amount` as a string, `status`, `carrier`, `tracking_number`, `delivery_address` (from `Order.delivery`), `ordered_on` formatted as `%d %b %Y`, and `days_since_order` calculated from the current time. Returns `{"error": "Order #<id> not found."}` when the order does not exist. |
+| `get_refund_history(user_id)` | Retrieves the user's refund requests, newest first. Returns `total_refund_requests` and a `history` list containing `order_id`, `product`, `reason`, `status`, and `requested_on` formatted as `%d %b %Y`. A user with no matching requests receives a count of zero and an empty list. |
+| `check_delivery_status(tracking_number, carrier)` | Looks up a tracking number in the static `DELIVERY_DATA` mapping, copies the matching dictionary, and adds `tracking_number` and `carrier` to the result. Returns `status`, `last_location`, `last_update`, `estimated_delivery`, and `delay_reason` alongside those two fields. Unknown numbers receive the default `Unknown` status and unavailable-tracking information. |
+
+`support/tracking_data.py` contains four demo tracking numbers: `BD99281733`, `DL44729103`, `EK556612309`, and `BD10293847`. Delivery status is simulated; there is no carrier API call. Relative times such as "Tomorrow" and "2 days ago" are fixed strings, not calculated dates.
+
+The delivery lookup uses `.copy()` before adding response fields so that the shared dictionaries in `DELIVERY_DATA` remain unchanged. The fallback is also a dictionary and follows the same response-building path.
+
+### Integration limits in the current implementation
+
+- The tools do not authenticate the caller or check order ownership. The future chat endpoint must derive the customer from the authenticated request and verify access before calling them.
+- `support/views.py` is still a placeholder, and no support route is configured. The browser does not call these tools or persist messages yet.
+- `support/tests.py` contains only the generated placeholder.
 
 ## Local Development Setup
 
@@ -142,10 +192,10 @@ python3.12 -m venv env
 source env/bin/activate
 ```
 
-No dependency manifest is currently present. The packages observed in the existing environment are Django 6.1.3, PyMySQL 1.2.4, and python-decouple 3.8, with asgiref 3.13.0 and sqlparse 0.6.1 as supporting dependencies. To reproduce these observed versions:
+Install the versions pinned in `requirements.txt` (Django, PyMySQL, python-decouple, asgiref, and sqlparse):
 
 ```bash
-python -m pip install Django==6.1.3 PyMySQL==1.2.4 python-decouple==3.8 asgiref==3.13.0 sqlparse==0.6.1
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Configure local settings and MySQL
@@ -155,11 +205,14 @@ Create a root `.env` file if one does not already exist:
 ```dotenv
 SECRET_KEY=replace-with-your-local-django-secret-key
 DEBUG=True
+DB_NAME=ai_employee_db
+DB_USER=your-local-database-user
+DB_PASSWORD=your-local-database-password
+DB_HOST=localhost
+DB_PORT=3306
 ```
 
-Start a local MySQL server, create the `ai_employee_db` database, and grant your local database account access to it. Match the database name, user, password, host, and port in `dj_ai_employee_main/settings.py` to your own installation. The current connection uses `localhost:3306`.
-
-Only `SECRET_KEY` and `DEBUG` are currently read through `config()`. Database settings are literal values in `settings.py`; changing `DB_*` values in `.env` alone will not change the connection. The existing `.env` also spells the host key `BD_HOST`, which would need correction if database configuration is moved to environment variables.
+Start a local MySQL server, create the `ai_employee_db` database, and grant your local database account access to it. Match the `DB_*` values to your own installation. `dj_ai_employee_main/settings.py` reads all five database values through `config()` without defaults. Use the exact key `DB_HOST` for the host.
 
 ### 3. Apply migrations and optionally load demo data
 
@@ -198,6 +251,6 @@ Open `http://127.0.0.1:8000/login/`, sign in, select an order, and click **Get H
 
 ## Verification Status
 
-This document was prepared by reviewing the project configuration, models, migrations, views, routes, templates, fixture contents, and installed package metadata.
+This document reflects a review of the project configuration, models, migrations, views, routes, templates, fixture contents, support tools, static tracking data, and dependency manifest.
 
-`python manage.py check` was attempted during documentation work, but the execution environment blocked the local MySQL socket connection with `Operation not permitted`. Database connectivity, applied migrations, fixture loading, and the complete browser flow were therefore not verified. `orders/tests.py` currently contains only the generated placeholder.
+An earlier documentation pass attempted `python manage.py check`, but the execution environment blocked the local MySQL socket connection with `Operation not permitted`. This documentation update did not rerun Django or execute the support tools. Database connectivity, applied migrations, fixture loading, and the complete browser flow remain unverified. Both `orders/tests.py` and `support/tests.py` currently contain only generated placeholders. The tool limitations above were identified by reading the implementation.
